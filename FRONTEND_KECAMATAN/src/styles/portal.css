@@ -184,6 +184,13 @@
   padding: 32px 49px;
 }
 
+/* Tempat kotak Cloudflare Turnstile (300 x 65 px). Tinggi dipesan dulu supaya tombol Google tidak melompat. */
+.masuk__captcha {
+  min-height: 65px;
+  max-width: 100%;
+  overflow: hidden;
+}
+
 .masuk__form--tunggal {
   flex: 0 1 480px;
   border-radius: var(--radius-lg);

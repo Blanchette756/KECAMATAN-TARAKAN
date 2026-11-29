@@ -50,6 +50,11 @@ export interface AppConfig {
   db: DbConfig | null;
   /** Client ID Google untuk login warga. null = login Google belum diaktifkan. */
   googleClientId: string | null;
+  /**
+   * Captcha Cloudflare Turnstile di login warga. null = captcha mati (keduanya kosong).
+   * siteKey tidak rahasia (dikirim ke frontend); secretKey rahasia dan hanya dipakai server.
+   */
+  turnstile: { siteKey: string; secretKey: string } | null;
   /** Akun Petugas Pelayanan pertama, dibuat saat start bila username itu belum ada. */
   petugasAwal: { username: string; password: string; nama: string } | null;
   dataDir: string;
@@ -212,6 +217,16 @@ export function loadConfig(env: Env = process.env): AppConfig {
     throw new ConfigError('GOOGLE_CLIENT_ID tidak valid (bentuknya 1234567890-abc123.apps.googleusercontent.com)');
   }
 
+  const turnstileSite = str(env, 'TURNSTILE_SITE_KEY', '');
+  const turnstileSecret = str(env, 'TURNSTILE_SECRET_KEY', '');
+  if ((turnstileSite === '') !== (turnstileSecret === '')) {
+    throw new ConfigError('TURNSTILE_SITE_KEY dan TURNSTILE_SECRET_KEY harus diisi keduanya (captcha aktif) atau dikosongkan keduanya (captcha mati)');
+  }
+  for (const [nama, nilai] of [['TURNSTILE_SITE_KEY', turnstileSite], ['TURNSTILE_SECRET_KEY', turnstileSecret]] as const) {
+    if (nilai !== '' && !/^[0-9A-Za-z_-]{10,200}$/.test(nilai)) throw new ConfigError(`${nama} tidak valid (salin persis dari dashboard Cloudflare Turnstile)`);
+  }
+  const turnstile = turnstileSite === '' ? null : { siteKey: turnstileSite, secretKey: turnstileSecret };
+
   let petugasAwal: AppConfig['petugasAwal'] = null;
   // Akun awal hanya dibuat bila keduanya terisi. Satu saja (mis. password sudah dihapus setelah akun dibuat)
   // tidak boleh menghentikan server.
@@ -256,6 +271,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
     dbDriver,
     db,
     googleClientId,
+    turnstile,
     petugasAwal,
     dataDir,
     beritaFile: nodeEnv === 'test' ? null : path.resolve(str(env, 'BERITA_FILE', path.join(dataDir, 'runtime', 'berita.json'))),

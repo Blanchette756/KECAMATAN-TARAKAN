@@ -34,7 +34,7 @@ export const authRoutes: FastifyPluginAsyncTypebox<Opts> = async (app, { control
     );
   }
 
-  app.get('/auth/google-config', { schema: { tags: ['Auth'], summary: 'Client ID Google untuk tombol login warga' } }, async () => controller.googleConfig());
+  app.get('/auth/google-config', { schema: { tags: ['Auth'], summary: 'Client ID Google dan site key captcha Turnstile untuk halaman Masuk warga' } }, async () => controller.googleConfig());
 
   app.post(
     '/auth/google',
@@ -45,7 +45,7 @@ export const authRoutes: FastifyPluginAsyncTypebox<Opts> = async (app, { control
         tags: ['Auth'],
         summary: 'Login warga dengan ID token dari tombol Login dengan Google',
         body: LoginGoogleBodySchema,
-        response: { 200: LoginResponseSchema, 401: errorResponses[401], 403: errorResponses[403], 429: errorResponses[429] },
+        response: { 200: LoginResponseSchema, 400: errorResponses[400], 401: errorResponses[401], 403: errorResponses[403], 429: errorResponses[429] },
       },
     },
     async (req) => controller.loginGoogle(req.body),

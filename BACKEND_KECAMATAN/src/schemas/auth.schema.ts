@@ -34,7 +34,14 @@ export const UserPublikSchema = Type.Object({
   profil_lengkap: Type.Boolean(),
 });
 
-export const LoginGoogleBodySchema = Type.Object({ credential: Type.String({ minLength: 20, maxLength: 4096 }) }, { additionalProperties: false });
+/** `captcha_token`: token kotak Cloudflare Turnstile; wajib bila captcha diaktifkan (TURNSTILE_* diisi). */
+export const LoginGoogleBodySchema = Type.Object(
+  {
+    credential: Type.String({ minLength: 20, maxLength: 4096 }),
+    captcha_token: Type.Optional(Type.String({ minLength: 1, maxLength: 2048 })),
+  },
+  { additionalProperties: false },
+);
 export type LoginGoogleBody = Static<typeof LoginGoogleBodySchema>;
 
 /** Panjang dan pola dicek ulang di service supaya pesannya jelas. */

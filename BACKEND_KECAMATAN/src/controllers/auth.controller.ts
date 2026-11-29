@@ -21,11 +21,11 @@ export class AuthController {
   }
 
   async loginGoogle(body: LoginGoogleBody) {
-    return respons(await this.s.auth.loginGoogle(body.credential));
+    return respons(await this.s.auth.loginGoogle(body.credential, body.captcha_token));
   }
 
   googleConfig() {
-    return { data: { client_id: this.s.auth.googleClientId } };
+    return { data: { client_id: this.s.auth.googleClientId, turnstile_site_key: this.s.auth.turnstileSiteKey } };
   }
 
   async profil(req: FastifyRequest) {

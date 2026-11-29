@@ -63,6 +63,10 @@ otomatis saat pertama kali masuk, lalu warga melengkapi NIK, nomor HP, alamat, d
 Permohonan baru ditolak (`PROFIL_BELUM_LENGKAP`) sebelum profil lengkap. Isi `GOOGLE_CLIENT_ID` di
 environment variables backend; frontend mengambilnya dari `GET /api/v1/auth/google-config`.
 
+Captcha Cloudflare Turnstile di halaman Masuk warga aktif bila `TURNSTILE_SITE_KEY` dan `TURNSTILE_SECRET_KEY`
+keduanya diisi. Site key ikut dikirim lewat `google-config`; `POST /auth/google` lalu wajib menyertakan
+`captcha_token` (salah/kosong: 400 `CAPTCHA_GAGAL`). Bila Cloudflare tidak bisa dihubungi, login tetap diteruskan.
+
 ### Akun petugas
 
 Petugas (Admin, Kasi, Camat) masuk di `/masuk-petugas` dengan username dan password.

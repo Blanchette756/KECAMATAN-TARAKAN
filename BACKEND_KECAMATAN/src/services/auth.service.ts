@@ -39,6 +39,11 @@ export class AuthService {
     return this.deps.config.googleClientId;
   }
 
+  /** Site key Turnstile untuk kotak captcha di halaman Masuk. null = captcha mati. */
+  get turnstileSiteKey(): string | null {
+    return this.deps.config.turnstile?.siteKey ?? null;
+  }
+
   async mockLogin(email: string): Promise<HasilLogin> {
     const user = await this.deps.repos.users.findByEmail(email);
     if (!user || !user.aktif) throw unauthorized('Email tidak terdaftar sebagai akun dummy');
@@ -75,10 +80,11 @@ export class AuthService {
    * Login warga dengan Google. Akun dibuat otomatis saat pertama kali masuk; NIK, HP, alamat, dan
    * kelurahan diisi sesudahnya di halaman Lengkapi Profil.
    */
-  async loginGoogle(credential: string): Promise<HasilLogin> {
+  async loginGoogle(credential: string, captchaToken?: string): Promise<HasilLogin> {
     const { repos } = this.deps;
     const verifikasi = this.deps.verifikasiGoogle;
     if (!verifikasi) throw new AppError(503, 'GOOGLE_BELUM_AKTIF', 'Login Google belum diaktifkan. Hubungi petugas kecamatan.');
+    await this.periksaCaptcha(captchaToken);
     let id: IdentitasGoogle;
     try {
       id = await verifikasi(credential);
@@ -111,6 +117,19 @@ export class AuthService {
     }
     if (!user.aktif) throw forbidden('Akun ini dinonaktifkan. Hubungi petugas kecamatan.');
     return this.buatSesi(user);
+  }
+
+  /**
+   * Captcha Turnstile (bila TURNSTILE_* diisi). Token yang salah atau kosong ditolak. Bila Cloudflare tidak bisa
+   * dihubungi, login tetap diteruskan: token Google tetap diperiksa, dan warga tidak boleh terkunci hanya karena
+   * gangguan di luar kecamatan.
+   */
+  private async periksaCaptcha(token: string | undefined): Promise<void> {
+    const periksa = this.deps.verifikasiCaptcha;
+    if (!periksa) return;
+    const pesan = 'Pemeriksaan keamanan belum selesai atau sudah kedaluwarsa. Centang kotak pemeriksaan lalu coba lagi.';
+    if (!token) throw new AppError(400, 'CAPTCHA_GAGAL', pesan);
+    if ((await periksa(token)) === 'ditolak') throw new AppError(400, 'CAPTCHA_GAGAL', pesan);
   }
 
   private async buatSesi(user: User): Promise<HasilLogin> {

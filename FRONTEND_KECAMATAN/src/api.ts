@@ -74,8 +74,10 @@ const kirimJson = <T>(method: string, path: string, data?: unknown) =>
   panggil<T>(path, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(data ?? {}) });
 
 export const masukTiruan = (email: string) => kirimJson<{ token: string; user: Pengguna }>('POST', '/auth/mock-login', { email });
-export const googleConfig = () => panggil<{ client_id: string | null }>('/auth/google-config');
-export const masukGoogle = (credential: string) => kirimJson<{ token: string; user: Pengguna }>('POST', '/auth/google', { credential });
+/** `turnstile_site_key` null/tidak ada = captcha dimatikan di backend. */
+export const googleConfig = () => panggil<{ client_id: string | null; turnstile_site_key?: string | null }>('/auth/google-config');
+export const masukGoogle = (credential: string, captchaToken?: string | null) =>
+  kirimJson<{ token: string; user: Pengguna }>('POST', '/auth/google', captchaToken ? { credential, captcha_token: captchaToken } : { credential });
 
 export interface Profil {
   nama_lengkap: string;

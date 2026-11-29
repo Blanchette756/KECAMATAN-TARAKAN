@@ -68,6 +68,70 @@ describe('Login warga dengan Google', () => {
   });
 });
 
+describe('Captcha Turnstile di login warga', () => {
+  const KUNCI = { TURNSTILE_SITE_KEY: '1x00000000000000000000AA', TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA' };
+  /** 'captcha-sah' lolos, 'cloudflare-mati' = Cloudflare tak terjangkau, lainnya ditolak. */
+  async function siapkanCaptcha() {
+    const config = loadConfig({ NODE_ENV: 'test', SEED_DEMO_PENGAJUAN: 'false', RATE_LIMIT_LOGIN: '1000', GOOGLE_CLIENT_ID: '123456-abc.apps.googleusercontent.com', ...KUNCI });
+    const diperiksa: string[] = [];
+    const c = createContainer(config, {
+      verifikasiGoogle: async (credential) => {
+        const a = AKUN[credential];
+        if (!a) throw new Error('tanda tangan tidak sah');
+        return a;
+      },
+      verifikasiCaptcha: async (token) => {
+        diperiksa.push(token);
+        return token === 'captcha-sah' ? 'lolos' : token === 'cloudflare-mati' ? 'tak-terjangkau' : 'ditolak';
+      },
+    });
+    ctx = { app: await buildApp(c), c };
+    await ctx.app.ready();
+    return diperiksa;
+  }
+  const masuk = (payload: Record<string, string>) => ctx!.app.inject({ method: 'POST', url: '/api/v1/auth/google', payload });
+
+  it('site key dikirim ke frontend; tanpa TURNSTILE_* nilainya null', async () => {
+    await siapkanCaptcha();
+    expect((await ctx!.app.inject({ method: 'GET', url: '/api/v1/auth/google-config' })).json().data.turnstile_site_key).toBe(KUNCI.TURNSTILE_SITE_KEY);
+    await ctx!.app.close();
+    await siapkan();
+    expect((await ctx!.app.inject({ method: 'GET', url: '/api/v1/auth/google-config' })).json().data.turnstile_site_key).toBeNull();
+  });
+
+  it('tanpa token atau token salah ditolak sebelum akun dibuat', async () => {
+    await siapkanCaptcha();
+    const tanpa = await masuk({ credential: 'token-google-budi-0001' });
+    expect(tanpa.statusCode).toBe(400);
+    expect(tanpa.json().error.code).toBe('CAPTCHA_GAGAL');
+    const salah = await masuk({ credential: 'token-google-budi-0001', captcha_token: 'captcha-palsu' });
+    expect(salah.statusCode).toBe(400);
+    expect(await ctx!.c.repos.users.findByEmail('budi@gmail.com')).toBeNull();
+  });
+
+  it('token sah: masuk berhasil, dan token Google tetap diperiksa', async () => {
+    const diperiksa = await siapkanCaptcha();
+    expect((await masuk({ credential: 'token-google-budi-0001', captcha_token: 'captcha-sah' })).statusCode).toBe(200);
+    expect(diperiksa).toEqual(['captcha-sah']);
+    expect((await masuk({ credential: 'token-palsu-panjang-sekali', captcha_token: 'captcha-sah' })).statusCode).toBe(401);
+  });
+
+  it('Cloudflare tak terjangkau: login tetap diteruskan', async () => {
+    await siapkanCaptcha();
+    expect((await masuk({ credential: 'token-google-budi-0001', captcha_token: 'cloudflare-mati' })).statusCode).toBe(200);
+  });
+
+  it('captcha mati (TURNSTILE_* kosong): token tidak diminta', async () => {
+    await siapkan();
+    expect((await google('token-google-budi-0001')).statusCode).toBe(200);
+  });
+
+  it('hanya salah satu kunci diisi: konfigurasi ditolak', () => {
+    expect(() => loadConfig({ NODE_ENV: 'test', TURNSTILE_SITE_KEY: KUNCI.TURNSTILE_SITE_KEY })).toThrow(/TURNSTILE_SITE_KEY dan TURNSTILE_SECRET_KEY/);
+    expect(() => loadConfig({ NODE_ENV: 'test', TURNSTILE_SECRET_KEY: KUNCI.TURNSTILE_SECRET_KEY })).toThrow(/TURNSTILE_SITE_KEY dan TURNSTILE_SECRET_KEY/);
+  });
+});
+
 describe('Lengkapi profil', () => {
   it('belum lengkap tidak bisa mengajukan; sesudah dilengkapi bisa', async () => {
     await siapkan();

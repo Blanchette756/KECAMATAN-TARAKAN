@@ -19,6 +19,7 @@ import { StatistikService } from './services/statistik.service.js';
 import { UnggahService } from './services/unggah.service.js';
 import { WorkflowService } from './services/workflow.service.js';
 import { buatVerifikasiGoogle, type VerifikasiGoogle } from './utils/google.js';
+import { buatVerifikasiTurnstile, type VerifikasiCaptcha } from './utils/turnstile.js';
 
 export interface Services {
   auth: AuthService;
@@ -46,11 +47,14 @@ export interface ContainerOptions {
   now?: () => Date;
   /** Pengganti pemeriksa token Google, untuk tes. */
   verifikasiGoogle?: VerifikasiGoogle;
+  /** Pengganti pemeriksa captcha Turnstile, untuk tes. Hanya dipakai bila TURNSTILE_* diisi. */
+  verifikasiCaptcha?: VerifikasiCaptcha;
 }
 
 function rakit(config: AppConfig, repos: Repositories, store: MemoryStore, opts: ContainerOptions, tutup: () => Promise<void>): Container {
   const verifikasiGoogle = opts.verifikasiGoogle ?? (config.googleClientId ? buatVerifikasiGoogle(config.googleClientId) : null);
-  const deps: ServiceDeps = { repos, config, now: opts.now ?? (() => new Date()), verifikasiGoogle };
+  const verifikasiCaptcha = config.turnstile ? (opts.verifikasiCaptcha ?? buatVerifikasiTurnstile(config.turnstile.secretKey)) : null;
+  const deps: ServiceDeps = { repos, config, now: opts.now ?? (() => new Date()), verifikasiGoogle, verifikasiCaptcha };
   const unggah = new UnggahService(deps);
   const workflow = new WorkflowService(deps);
   const services: Services = {
