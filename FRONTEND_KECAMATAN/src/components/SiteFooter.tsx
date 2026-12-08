@@ -7,6 +7,7 @@ const TAUTAN = [
   { label: 'Profil Kecamatan', href: '/profil-kecamatan' },
   { label: 'Informasi Publik', href: '/informasi-publik' },
   { label: 'Pelayanan', href: '/pelayanan' },
+  { label: 'CCTV Live', href: '/cctv' },
   { label: 'Data Monografi', href: '/data-monografi' },
   { label: 'Kontak & Pengaduan', href: '/kontak' },
 ];

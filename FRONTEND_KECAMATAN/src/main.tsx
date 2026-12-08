@@ -6,6 +6,7 @@ import { Component, StrictMode, useEffect, type JSX, type ReactNode } from 'reac
 import { createRoot } from 'react-dom/client';
 import './styles/tokens.css';
 import './styles/halaman.css';
+import './styles/cctv.css';
 import './styles/portal.css';
 import './styles/components.css';
 import './styles/animasi.css';
@@ -13,6 +14,7 @@ import { pasangAnimasiMuncul } from './animasi';
 import { Admin } from './pages/Admin';
 import { Ajukan } from './pages/Ajukan';
 import { Beranda } from './pages/Beranda';
+import { Cctv } from './pages/Cctv';
 import { DataMonografi } from './pages/DataMonografi';
 import { InformasiPublik } from './pages/InformasiPublik';
 import { KebijakanPrivasi } from './pages/KebijakanPrivasi';
@@ -29,6 +31,7 @@ const RUTE: Record<string, () => JSX.Element | null> = {
   '/informasi-publik': InformasiPublik,
   '/pelayanan': Pelayanan,
   '/data-monografi': DataMonografi,
+  '/cctv': Cctv,
   '/kontak': Kontak,
   '/masuk': Masuk,
   '/masuk-petugas': MasukPetugas,
