@@ -6,9 +6,9 @@ import { Component, StrictMode, useEffect, type JSX, type ReactNode } from 'reac
 import { createRoot } from 'react-dom/client';
 import './styles/tokens.css';
 import './styles/halaman.css';
-import './styles/cctv.css';
 import './styles/portal.css';
 import './styles/components.css';
+import './styles/cctv.css';
 import './styles/animasi.css';
 import { pasangAnimasiMuncul } from './animasi';
 import { Admin } from './pages/Admin';

@@ -122,14 +122,22 @@ export interface DataStatus {
 const API_URL = `${import.meta.env.VITE_API_URL ?? ''}/api/v1`;
 
 export async function ambilStatusCctv(): Promise<DataStatus> {
+  const pengendali = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const batas = pengendali ? setTimeout(() => pengendali.abort(), 5000) : null;
   try {
-    const res = await fetch(`${API_URL}/cctv/status`, { signal: AbortSignal.timeout(5000) });
+    const res = await fetch(`${API_URL}/cctv/status`, pengendali ? { signal: pengendali.signal } : undefined);
     if (!res.ok) throw new Error(String(res.status));
-    const body = (await res.json()) as { data?: { kamera?: StatusKamera[]; log?: LogStatus[] } };
-    if (!Array.isArray(body.data?.kamera)) throw new Error('Format tidak dikenal');
-    return { kamera: body.data.kamera, log: body.data.log ?? [], contoh: false };
+    const body = (await res.json()) as { data?: { kamera?: unknown; log?: unknown } } | null;
+    if (!Array.isArray(body?.data?.kamera)) throw new Error('Format tidak dikenal');
+    const kamera = body.data.kamera.filter((item): item is StatusKamera => Boolean(item && typeof item === 'object' && typeof (item as { kode?: unknown }).kode === 'string'));
+    const log = Array.isArray(body.data.log)
+      ? body.data.log.filter((item): item is LogStatus => Boolean(item && typeof item === 'object' && typeof (item as { kode?: unknown }).kode === 'string'))
+      : [];
+    return { kamera, log, contoh: false };
   } catch {
     return statusContoh();
+  } finally {
+    if (batas !== null) clearTimeout(batas);
   }
 }
 
@@ -177,14 +185,39 @@ function statusContoh(): DataStatus {
 
 const ZONA_WAKTU = 'Asia/Makassar';
 
+export type MasukanTanggal = Date | string | number | null | undefined;
+
+export function uraiTanggal(nilai: MasukanTanggal): Date | null {
+  if (nilai instanceof Date) return Number.isNaN(nilai.getTime()) ? null : nilai;
+  if (typeof nilai === 'string') {
+    if (nilai.trim() === '') return null;
+    const d = new Date(nilai);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  if (typeof nilai === 'number' && Number.isFinite(nilai)) {
+    const d = new Date(nilai);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  return null;
+}
+
 /** 16.45.10 */
-export const jamWita = (d: Date) => d.toLocaleTimeString('id-ID', { timeZone: ZONA_WAKTU, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+export function jamWita(nilai: MasukanTanggal): string {
+  const d = uraiTanggal(nilai);
+  return d ? d.toLocaleTimeString('id-ID', { timeZone: ZONA_WAKTU, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }) : '–';
+}
 
 /** 16.45 */
-export const jamMenitWita = (d: Date) => d.toLocaleTimeString('id-ID', { timeZone: ZONA_WAKTU, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+export function jamMenitWita(nilai: MasukanTanggal): string {
+  const d = uraiTanggal(nilai);
+  return d ? d.toLocaleTimeString('id-ID', { timeZone: ZONA_WAKTU, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : '–';
+}
 
 /** Selasa, 8 Desember 2026 */
-export const tanggalWita = (d: Date) => d.toLocaleDateString('id-ID', { timeZone: ZONA_WAKTU, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+export function tanggalWita(nilai: MasukanTanggal): string {
+  const d = uraiTanggal(nilai);
+  return d ? d.toLocaleDateString('id-ID', { timeZone: ZONA_WAKTU, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) : '–';
+}
 
 const FORMAT_OSD = new Intl.DateTimeFormat('en-CA', {
   timeZone: ZONA_WAKTU,
@@ -198,7 +231,9 @@ const FORMAT_OSD = new Intl.DateTimeFormat('en-CA', {
 });
 
 /** Cap waktu ala OSD kamera: 2026-12-08 16:45:10 */
-export function osdWita(d: Date) {
+export function osdWita(nilai: MasukanTanggal): string {
+  const d = uraiTanggal(nilai);
+  if (!d) return '–';
   const p = Object.fromEntries(FORMAT_OSD.formatToParts(d).map((b) => [b.type, b.value]));
   return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
 }

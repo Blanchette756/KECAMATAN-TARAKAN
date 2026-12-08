@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { DetailKamera, IkonCctv, LayarKamera, STATUS_LOG, useJam } from '../components/cctv';
+import { DetailKamera, IkonCctv, infoStatusLog, LayarKamera, useJam } from '../components/cctv';
 import { SiteFooter } from '../components/SiteFooter';
 import { SiteHeader } from '../components/SiteHeader';
 import { Button, PageBanner } from '../components/ui';
@@ -39,27 +39,46 @@ export function Cctv() {
   const [muatKe, setMuatKe] = useState(0);
   const [detail, setDetail] = useState<string | null>(null);
   const [sub] = useState(pakaiSubStream);
+  const [terlihat, setTerlihat] = useState(() => (typeof document === 'undefined' ? true : !document.hidden));
   const memperbarui = useRef(false);
+  const terpasang = useRef(true);
+
+  useEffect(() => {
+    terpasang.current = true;
+    return () => {
+      terpasang.current = false;
+    };
+  }, []);
 
   const perbarui = useCallback(async () => {
     if (memperbarui.current) return;
     memperbarui.current = true;
-    const hasil = await ambilStatusCctv();
-    memperbarui.current = false;
-    setData(hasil);
-    setBerikutnya(Date.now() + INTERVAL_PEMBARUAN * 1000);
+    try {
+      const hasil = await ambilStatusCctv();
+      if (!terpasang.current) return;
+      setData(hasil);
+      setBerikutnya(Date.now() + INTERVAL_PEMBARUAN * 1000);
+    } finally {
+      memperbarui.current = false;
+    }
   }, []);
 
   useEffect(() => {
     void perbarui();
   }, [perbarui]);
 
+  useEffect(() => {
+    const saatUbahTampil = () => setTerlihat(!document.hidden);
+    document.addEventListener('visibilitychange', saatUbahTampil);
+    return () => document.removeEventListener('visibilitychange', saatUbahTampil);
+  }, []);
+
   const sisa = Math.max(0, Math.ceil((berikutnya - sekarang.getTime()) / 1000));
 
-  // Pembaruan otomatis; ditunda selama tab tidak dilihat supaya tidak membebani server.
+  // Pembaruan otomatis; ditunda selama tab tidak dilihat dan langsung berjalan lagi saat tab kembali dibuka.
   useEffect(() => {
-    if (sisa === 0 && !document.hidden) void perbarui();
-  }, [sisa, perbarui]);
+    if (sisa === 0 && terlihat) void perbarui();
+  }, [sisa, terlihat, perbarui]);
 
   const muatUlangSemua = () => {
     setMuatKe((k) => k + 1);
@@ -174,7 +193,9 @@ export function Cctv() {
               muatKe={muatKe}
               sub={sub}
               urutan={urutan}
+              ditunda={detail !== null}
               onBuka={() => setDetail(kamera.kode)}
+              onPeriksaUlang={() => void perbarui()}
             />
           ))}
         </section>
@@ -215,17 +236,20 @@ export function Cctv() {
                       </td>
                     </tr>
                   )}
-                  {log.map((baris) => (
-                    <tr key={baris.id}>
-                      <td className="cctv-log__waktu">{jamWita(new Date(baris.waktu))}</td>
-                      <td className="tabel-admin__kode">{baris.kode}</td>
-                      <td className="only-desktop">{namaKamera(baris.kode)}</td>
-                      <td>
-                        <span className={`status status--${STATUS_LOG[baris.status].warna}`}>{STATUS_LOG[baris.status].label}</span>
-                      </td>
-                      <td className="cctv-log__angka">{baris.latensi_ms ?? '–'}</td>
-                    </tr>
-                  ))}
+                  {log.map((baris, indeks) => {
+                    const info = infoStatusLog(baris.status);
+                    return (
+                      <tr key={baris.id ?? `${baris.kode}-${indeks}`}>
+                        <td className="cctv-log__waktu">{jamWita(baris.waktu)}</td>
+                        <td className="tabel-admin__kode">{baris.kode}</td>
+                        <td className="only-desktop">{namaKamera(baris.kode)}</td>
+                        <td>
+                          <span className={`status status--${info.warna}`}>{info.label}</span>
+                        </td>
+                        <td className="cctv-log__angka">{baris.latensi_ms ?? '–'}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -249,7 +273,15 @@ export function Cctv() {
       <SiteFooter />
 
       {kameraDetail && (
-        <DetailKamera kamera={kameraDetail} status={statusDari(kameraDetail.kode)} log={data?.log ?? []} sekarang={sekarang} muatKe={muatKe} onTutup={() => setDetail(null)} />
+        <DetailKamera
+          kamera={kameraDetail}
+          status={statusDari(kameraDetail.kode)}
+          log={data?.log ?? []}
+          sekarang={sekarang}
+          muatKe={muatKe}
+          onPeriksaUlang={() => void perbarui()}
+          onTutup={() => setDetail(null)}
+        />
       )}
     </>
   );
@@ -262,24 +294,37 @@ interface KartuProps {
   muatKe: number;
   sub: boolean;
   urutan: number;
+  ditunda: boolean;
   onBuka: () => void;
+  onPeriksaUlang: () => void;
 }
 
-function KartuKamera({ kamera, status, sekarang, muatKe, sub, urutan, onBuka }: KartuProps) {
+function KartuKamera({ kamera, status, sekarang, muatKe, sub, urutan, ditunda, onBuka, onPeriksaUlang }: KartuProps) {
   const mati = status?.status === 'OFFLINE';
+  const waktuCek = status ? jamMenitWita(status.dicek) : null;
   return (
     <article className={`kamera${mati ? ' kamera--mati' : ''}`}>
-      <LayarKamera kamera={kamera} status={status} sekarang={sekarang} muatKe={muatKe} sub={sub} urutan={urutan} onBuka={onBuka} />
+      <LayarKamera
+        kamera={kamera}
+        status={status}
+        sekarang={sekarang}
+        muatKe={muatKe}
+        sub={sub}
+        urutan={urutan}
+        ditunda={ditunda}
+        onBuka={onBuka}
+        onPeriksaUlang={onPeriksaUlang}
+      />
       <div className="kamera__kaki">
         <div className="kamera__meta">
           <p className="kamera__kode">{kamera.kode}</p>
           <p className="baris__meta">
-            {sub ? `${kamera.resolusiSub} sub-stream` : kamera.resolusi} · {kamera.fps} fps{mati && ' · Auto-reconnect'}
+            {sub ? `${kamera.resolusiSub} sub-stream` : kamera.resolusi} · {kamera.fps} fps
           </p>
         </div>
         <div className="kamera__cek">
           <p className="baris__meta">{status ? (status.latensi_ms != null ? `Latensi ${status.latensi_ms} ms` : 'Tidak merespons') : 'Memeriksa…'}</p>
-          <p className="baris__meta">{status ? `Dicek ${jamMenitWita(new Date(status.dicek))} WITA` : '\u00a0'}</p>
+          <p className="baris__meta">{status ? (waktuCek && waktuCek !== '–' ? `Dicek ${waktuCek} WITA` : 'Dicek –') : '\u00a0'}</p>
         </div>
         <button type="button" className="link link--button kamera__detail" onClick={onBuka} aria-label={`Lihat detail ${kamera.nama}`}>
           Detail

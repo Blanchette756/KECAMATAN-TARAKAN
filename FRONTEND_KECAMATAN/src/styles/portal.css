@@ -1650,6 +1650,10 @@ iframe.penampil__media {
     padding: var(--space-20);
   }
 
+  .kartu--tabel {
+    padding: 0;
+  }
+
   .pilih-grid,
   .isian {
     grid-template-columns: 1fr;

@@ -1,5 +1,5 @@
 /* Dashboard CCTV (/cctv). Memakai token dari tokens.css.
-   Dimuat sebelum components.css supaya .only-desktop / .only-mobile tetap menang. */
+   Dimuat setelah portal.css dan components.css supaya penyesuaian komponen CCTV menang. */
 
 .ikon-garis {
   display: block;
@@ -284,10 +284,12 @@
   cursor: zoom-in;
 }
 
-.layar:fullscreen {
+.layar:fullscreen,
+.layar:-webkit-full-screen {
   aspect-ratio: auto;
   width: 100%;
   height: 100%;
+  cursor: default;
 }
 
 .layar__video {
@@ -387,18 +389,38 @@
   position: absolute;
   top: 50%;
   left: 50%;
-  z-index: 1;
-  display: flex;
+  z-index: 2;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: var(--space-8);
   width: 64px;
   height: 64px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.28);
   border-radius: var(--radius-full);
-  background: rgba(0, 0, 0, 0.55);
+  background: rgba(0, 0, 0, 0.62);
+  color: #ffffff;
+  cursor: pointer;
   transform: translate(-50%, -50%);
+  transition: background-color 150ms ease;
 }
 
-.layar--besar .layar__jeda {
+.layar__jeda:hover {
+  background: rgba(0, 0, 0, 0.82);
+}
+
+.layar__jeda--manual {
+  width: auto;
+  height: auto;
+  padding: 12px 18px;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.layar--besar .layar__jeda:not(.layar__jeda--manual) {
   width: 84px;
   height: 84px;
 }
@@ -723,7 +745,7 @@ html:has(.cctv-detail[open]) {
   max-width: none;
   max-height: calc(100dvh - 48px);
   padding: 0;
-  overflow: auto;
+  overflow: hidden;
   border: 1px solid var(--color-border-default);
   border-radius: var(--radius-lg);
   background: var(--color-bg-page);
@@ -731,15 +753,19 @@ html:has(.cctv-detail[open]) {
   box-shadow: var(--shadow-medium);
 }
 
+.cctv-detail[open] {
+  display: flex;
+  flex-direction: column;
+}
+
 .cctv-detail::backdrop {
   background: rgba(9, 30, 62, 0.72);
 }
 
 .cctv-detail__atas {
-  position: sticky;
-  top: 0;
   z-index: 5;
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: var(--space-16);
   padding: var(--space-16) var(--space-24);
@@ -757,9 +783,12 @@ html:has(.cctv-detail[open]) {
 
 .cctv-detail__isi {
   display: flex;
+  flex: 1 1 auto;
   align-items: flex-start;
   gap: var(--space-24);
+  min-height: 0;
   padding: var(--space-24);
+  overflow: auto;
 }
 
 .cctv-detail__utama {

@@ -1,6 +1,8 @@
+import type Hls from 'hls.js';
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import {
   alamatStream,
+  INTERVAL_PEMBARUAN,
   JEDA_SAMBUNG_ULANG,
   jamMenitWita,
   jamWita,
@@ -111,8 +113,16 @@ export function IkonCctv({ nama, ukuran = 18 }: { nama: NamaIkonCctv; ukuran?: n
 export function useJam() {
   const [sekarang, setSekarang] = useState(() => new Date());
   useEffect(() => {
-    const id = setInterval(() => setSekarang(new Date()), 1000);
-    return () => clearInterval(id);
+    const perbaruiJam = () => setSekarang(new Date());
+    const id = setInterval(perbaruiJam, 1000);
+    const saatTampil = () => {
+      if (!document.hidden) perbaruiJam();
+    };
+    document.addEventListener('visibilitychange', saatTampil);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', saatTampil);
+    };
   }, []);
   return sekarang;
 }
@@ -139,9 +149,50 @@ export const STATUS_LOG: Record<StatusServer, { label: string; warna: 'hijau' | 
   OFFLINE: { label: 'Offline', warna: 'merah' },
 };
 
+const STATUS_LOG_BAKU = { label: 'Tidak diketahui', warna: 'kuning' as const };
+
+export function infoStatusLog(status: unknown): { label: string; warna: 'hijau' | 'kuning' | 'merah' } {
+  if (typeof status === 'string' && Object.prototype.hasOwnProperty.call(STATUS_LOG, status)) {
+    return STATUS_LOG[status as StatusServer];
+  }
+  return STATUS_LOG_BAKU;
+}
+
 /* ---------- Pemutar kamera ---------- */
 
-const DUKUNG_HLS = typeof document !== 'undefined' && document.createElement('video').canPlayType('application/vnd.apple.mpegurl') !== '';
+type ModulHls = (typeof import('hls.js'))['default'];
+
+const DUKUNG_HLS_NATIF = typeof document !== 'undefined' && document.createElement('video').canPlayType('application/vnd.apple.mpegurl') !== '';
+const DUKUNG_MSE = typeof window !== 'undefined' && ('MediaSource' in window || 'ManagedMediaSource' in window);
+
+let janjiHls: Promise<ModulHls> | null = null;
+function muatHls(): Promise<ModulHls> {
+  if (!janjiHls) {
+    janjiHls = import('hls.js')
+      .then((m) => m.default)
+      .catch((err) => {
+        janjiHls = null;
+        throw err;
+      });
+  }
+  return janjiHls;
+}
+
+type DokumenLayarPenuh = Document & {
+  webkitFullscreenElement?: Element | null;
+  webkitExitFullscreen?: () => Promise<void> | void;
+};
+type ElemenLayarPenuh = HTMLDivElement & {
+  webkitRequestFullscreen?: () => Promise<void> | void;
+};
+type VideoLayarPenuh = HTMLVideoElement & {
+  webkitEnterFullscreen?: () => void;
+};
+
+const elemenLayarPenuh = () => document.fullscreenElement ?? (document as DokumenLayarPenuh).webkitFullscreenElement ?? null;
+
+/** Mengambil nama galat termasuk DOMException pada browser lama yang tidak mewarisi Error. */
+const namaGalat = (err: unknown) => (typeof err === 'object' && err !== null && 'name' in err ? String((err as { name?: unknown }).name) : '');
 
 type FaseVideo = 'memuat' | 'live' | 'buffering' | 'galat';
 
@@ -157,55 +208,218 @@ interface LayarProps {
   besar?: boolean;
   /** Urutan kartu, supaya kamera tidak tersambung serentak (lebih ringan bagi server stream). */
   urutan?: number;
+  /** true saat modal detail terbuka sehingga stream di grid berhenti memutar agar tidak ganda. */
+  ditunda?: boolean;
   onBuka?: () => void;
+  /** Meminta pemeriksaan status terbaru ke server ketika kamera berstatus OFFLINE. */
+  onPeriksaUlang?: () => void;
 }
 
-export function LayarKamera({ kamera, status, sekarang, muatKe, sub, besar = false, urutan = 0, onBuka }: LayarProps) {
+export function LayarKamera({ kamera, status, sekarang, muatKe, sub, besar = false, urutan = 0, ditunda = false, onBuka, onPeriksaUlang }: LayarProps) {
   const layar = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
+  const hlsRef = useRef<Hls | null>(null);
+  const urutanRef = useRef(urutan);
+  urutanRef.current = urutan;
+  const ditundaRef = useRef(ditunda);
+  ditundaRef.current = ditunda;
+  const perluKeLiveRef = useRef(false);
+  const timerSinkronLiveRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lepasUlangNatifRef = useRef<(() => void) | null>(null);
+
   const [percobaan, setPercobaan] = useState(0);
-  const [tersambung, setTersambung] = useState(false);
+  const [hlsDidukung, setHlsDidukung] = useState(() => DUKUNG_MSE || DUKUNG_HLS_NATIF);
   const [faseVideo, setFaseVideo] = useState<FaseVideo>('memuat');
   const [jeda, setJeda] = useState(false);
+  const [autoplayDiblokir, setAutoplayDiblokir] = useState(false);
   const [beku, setBeku] = useState<Date | null>(null);
   const [hitung, setHitung] = useState(JEDA_SAMBUNG_ULANG);
   const [pesan, setPesan] = useState<string | null>(null);
 
+  const jedaRef = useRef(jeda);
+  jedaRef.current = jeda;
+  const bekuRef = useRef(beku);
+  bekuRef.current = beku;
+
   const url = alamatStream(kamera, sub);
   const serverMati = status?.status === 'OFFLINE';
   const kunci = `${muatKe}-${percobaan}`;
+  const tandaSambung = `${kunci}|${url ?? ''}`;
+  const [kunciSiap, setKunciSiap] = useState<string | null>(null);
+  const tersambung = kunciSiap === tandaSambung;
 
-  // Setiap muat ulang: kembali ke tahap "menghubungkan".
+  // Setiap muat ulang atau alamat stream berubah: kembali ke tahap "menghubungkan".
+  // Tidak bergantung pada `urutan` agar ganti filter zona tidak memutus tayangan yang sedang berjalan.
   useEffect(() => {
-    setTersambung(false);
     setFaseVideo('memuat');
     setJeda(false);
+    setAutoplayDiblokir(false);
     setBeku(null);
     setHitung(JEDA_SAMBUNG_ULANG);
-    const t = setTimeout(() => setTersambung(true), 700 + urutan * 250);
+    const t = setTimeout(() => setKunciSiap(tandaSambung), 700 + urutanRef.current * 250);
     return () => clearTimeout(t);
-  }, [kunci, urutan]);
+  }, [tandaSambung]);
+
+  const tidakDidukung = Boolean(url) && !hlsDidukung;
+  const adaVideo = Boolean(url) && hlsDidukung && !serverMati;
+  const aktifPutarVideo = adaVideo && tersambung && !ditunda;
+
+  // Hubungkan pemutar HLS (hls.js untuk Chrome/Edge/Firefox, native HLS untuk Safari lama/iOS).
+  useEffect(() => {
+    const v = video.current;
+    if (!aktifPutarVideo || !url || !v) return;
+
+    let batal = false;
+    let percobaanMedia = 0;
+    setFaseVideo('memuat');
+    setAutoplayDiblokir(false);
+    setJeda(false);
+    setBeku(null);
+
+    const tandaiAutoplayDiblokir = () => {
+      hlsRef.current?.stopLoad();
+      setAutoplayDiblokir(true);
+      setJeda(true);
+      setBeku((lama) => lama ?? new Date());
+      setFaseVideo('live');
+    };
+
+    const cobaPutar = () => {
+      if (batal) return;
+      const hasil = v.play();
+      if (hasil && typeof hasil.catch === 'function') {
+        hasil.catch((err: unknown) => {
+          if (batal) return;
+          if (namaGalat(err) === 'NotAllowedError') tandaiAutoplayDiblokir();
+        });
+      }
+    };
+
+    const pasangNatif = () => {
+      if (batal) return undefined;
+      v.src = url;
+      v.load();
+      const saatSiap = () => cobaPutar();
+      const saatTertunda = () => {
+        if (!batal && v.paused && !jedaRef.current) cobaPutar();
+      };
+      v.addEventListener('loadedmetadata', saatSiap, { once: true });
+      v.addEventListener('suspend', saatTertunda, { once: true });
+      // Safari iOS Low Power Mode dapat menunda preload sebelum loadedmetadata; uji play langsung agar tombol Putar segera tampil.
+      cobaPutar();
+      return () => {
+        v.removeEventListener('loadedmetadata', saatSiap);
+        v.removeEventListener('suspend', saatTertunda);
+      };
+    };
+
+    let lepasNatif: (() => void) | undefined;
+
+    if (DUKUNG_MSE) {
+      muatHls()
+        .then((HlsCtor) => {
+          if (batal) return;
+          if (!HlsCtor.isSupported()) {
+            if (DUKUNG_HLS_NATIF) lepasNatif = pasangNatif();
+            else setHlsDidukung(false);
+            return;
+          }
+          const hls = new HlsCtor({
+            lowLatencyMode: true,
+            liveSyncDurationCount: 3,
+            liveMaxLatencyDurationCount: 6,
+            enableWorker: true,
+          });
+          hlsRef.current = hls;
+
+          hls.on(HlsCtor.Events.MANIFEST_PARSED, () => {
+            if (!batal) cobaPutar();
+          });
+
+          hls.on(HlsCtor.Events.LEVEL_UPDATED, () => {
+            if (batal || !perluKeLiveRef.current) return;
+            const posisiLive = hls.liveSyncPosition;
+            if (posisiLive != null && Number.isFinite(posisiLive) && posisiLive > v.currentTime + 2) {
+              v.currentTime = posisiLive;
+            }
+            perluKeLiveRef.current = false;
+            if (timerSinkronLiveRef.current !== null) {
+              clearTimeout(timerSinkronLiveRef.current);
+              timerSinkronLiveRef.current = null;
+            }
+            if (!v.paused && v.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
+              setFaseVideo('live');
+            }
+          });
+
+          hls.on(HlsCtor.Events.ERROR, (_event, data) => {
+            if (batal || !data.fatal) return;
+            if (data.type === HlsCtor.ErrorTypes.MEDIA_ERROR && percobaanMedia < 1) {
+              percobaanMedia += 1;
+              hls.recoverMediaError();
+              return;
+            }
+            hls.destroy();
+            if (hlsRef.current === hls) hlsRef.current = null;
+            setFaseVideo('galat');
+          });
+
+          hls.loadSource(url);
+          hls.attachMedia(v);
+        })
+        .catch(() => {
+          if (batal) return;
+          if (DUKUNG_HLS_NATIF) lepasNatif = pasangNatif();
+          else setFaseVideo('galat');
+        });
+    } else if (DUKUNG_HLS_NATIF) {
+      lepasNatif = pasangNatif();
+    } else {
+      setHlsDidukung(false);
+    }
+
+    return () => {
+      batal = true;
+      perluKeLiveRef.current = false;
+      if (timerSinkronLiveRef.current !== null) {
+        clearTimeout(timerSinkronLiveRef.current);
+        timerSinkronLiveRef.current = null;
+      }
+      lepasUlangNatifRef.current?.();
+      lepasUlangNatifRef.current = null;
+      lepasNatif?.();
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+      v.pause();
+      v.removeAttribute('src');
+      v.load();
+    };
+  }, [aktifPutarVideo, url, kunci]);
 
   let fase: Fase;
   if (!status || !tersambung) fase = 'memuat';
   else if (serverMati) fase = 'offline';
   else if (!url) fase = status.status === 'DEGRADED' ? 'buffering' : 'live';
-  else if (!DUKUNG_HLS || faseVideo === 'galat') fase = 'offline';
+  else if (tidakDidukung || faseVideo === 'galat') fase = 'offline';
+  else if (ditunda) fase = 'live';
   else if (faseVideo === 'memuat') fase = 'memuat';
   else fase = faseVideo === 'buffering' || status.status === 'DEGRADED' ? 'buffering' : 'live';
 
-  const tidakDidukung = Boolean(url) && !DUKUNG_HLS && !serverMati;
+  // Hitung mundur sambung ulang hanya ketika stream HLS gagal dimuat (bukan saat server melaporkan OFFLINE).
+  const bisaSambungUlang = fase === 'offline' && !serverMati && !tidakDidukung && !ditunda && Boolean(url);
 
-  // Kamera terputus: hitung mundur lalu coba sambung ulang otomatis.
   useEffect(() => {
-    if (fase !== 'offline' || tidakDidukung) return;
+    if (!bisaSambungUlang) return;
+    setHitung(JEDA_SAMBUNG_ULANG);
     const id = setInterval(() => setHitung((h) => h - 1), 1000);
     return () => clearInterval(id);
-  }, [fase, tidakDidukung]);
+  }, [bisaSambungUlang]);
 
   useEffect(() => {
-    if (fase === 'offline' && hitung <= 0) setPercobaan((p) => p + 1);
-  }, [fase, hitung]);
+    if (bisaSambungUlang && hitung <= 0) setPercobaan((p) => p + 1);
+  }, [bisaSambungUlang, hitung]);
 
   useEffect(() => {
     if (!pesan) return;
@@ -214,16 +428,89 @@ export function LayarKamera({ kamera, status, sekarang, muatKe, sub, besar = fal
   }, [pesan]);
 
   const tayang = fase === 'live' || fase === 'buffering';
-  const adaVideo = Boolean(url) && DUKUNG_HLS && !serverMati;
 
   const henti = (event: MouseEvent) => event.stopPropagation();
+
+  const klikLayar = () => {
+    const fs = elemenLayarPenuh();
+    if (!onBuka || (fs && (fs === layar.current || layar.current?.contains(fs)))) return;
+    onBuka();
+  };
 
   const putarJeda = (event: MouseEvent) => {
     henti(event);
     const v = video.current;
-    if (v) {
-      if (v.paused) void v.play().catch(() => setPesan('Tayangan tidak dapat diputar.'));
-      else v.pause();
+    if (v && adaVideo) {
+      if (v.paused) {
+        const hls = hlsRef.current;
+        const lamaJedaMs = bekuRef.current ? Date.now() - bekuRef.current.getTime() : 0;
+        const perluSinkronLive = lamaJedaMs > 3000 || autoplayDiblokir;
+        setAutoplayDiblokir(false);
+        if (hls) {
+          // Lompat ke tepi live agar tidak memutar buffer lama dengan label LIVE.
+          if (perluSinkronLive) {
+            perluKeLiveRef.current = true;
+            setFaseVideo('buffering');
+            if (timerSinkronLiveRef.current !== null) clearTimeout(timerSinkronLiveRef.current);
+            timerSinkronLiveRef.current = setTimeout(() => {
+              timerSinkronLiveRef.current = null;
+              perluKeLiveRef.current = false;
+              if (video.current && !video.current.paused) setFaseVideo('live');
+            }, 4000);
+          }
+          hls.startLoad(-1);
+          if (hls.liveSyncPosition != null && Number.isFinite(hls.liveSyncPosition) && hls.liveSyncPosition > v.currentTime + 2) {
+            v.currentTime = hls.liveSyncPosition;
+          } else if (!perluSinkronLive && v.seekable.length > 0) {
+            const ujung = v.seekable.end(v.seekable.length - 1);
+            if (Number.isFinite(ujung) && ujung > v.currentTime + 2) v.currentTime = Math.max(0, ujung - 1);
+          }
+          void Promise.resolve(v.play()).catch((err: unknown) => {
+            if (namaGalat(err) === 'AbortError') return;
+            perluKeLiveRef.current = false;
+            setJeda(true);
+            setBeku((lama) => lama ?? new Date());
+            setFaseVideo('live');
+            if (namaGalat(err) === 'NotAllowedError') setAutoplayDiblokir(true);
+            else setPesan('Tayangan tidak dapat diputar.');
+          });
+        } else if (url && lamaJedaMs > 4000) {
+          // Safari native HLS: muat ulang playlist live jika dijeda lama agar langsung ke tayangan terkini.
+          lepasUlangNatifRef.current?.();
+          setFaseVideo('memuat');
+          const cobaPutarUlang = () => {
+            void Promise.resolve(v.play()).catch((err: unknown) => {
+              if (namaGalat(err) === 'AbortError') return;
+              setJeda(true);
+              setBeku((lama) => lama ?? new Date());
+              setFaseVideo('live');
+              if (namaGalat(err) === 'NotAllowedError') setAutoplayDiblokir(true);
+              else setPesan('Tayangan tidak dapat diputar.');
+            });
+          };
+          v.addEventListener('loadedmetadata', cobaPutarUlang, { once: true });
+          lepasUlangNatifRef.current = () => v.removeEventListener('loadedmetadata', cobaPutarUlang);
+          v.src = url;
+          v.load();
+          cobaPutarUlang();
+        } else {
+          if (v.seekable.length > 0) {
+            const ujung = v.seekable.end(v.seekable.length - 1);
+            if (Number.isFinite(ujung) && ujung > v.currentTime + 2) v.currentTime = Math.max(0, ujung - 1);
+          }
+          void Promise.resolve(v.play()).catch((err: unknown) => {
+            if (namaGalat(err) === 'AbortError') return;
+            setJeda(true);
+            setBeku((lama) => lama ?? new Date());
+            setFaseVideo('live');
+            if (namaGalat(err) === 'NotAllowedError') setAutoplayDiblokir(true);
+            else setPesan('Tayangan tidak dapat diputar.');
+          });
+        }
+      } else {
+        v.pause();
+        hlsRef.current?.stopLoad();
+      }
       return;
     }
     setBeku(jeda ? null : sekarang);
@@ -237,15 +524,27 @@ export function LayarKamera({ kamera, status, sekarang, muatKe, sub, besar = fal
     const kanvas = document.createElement('canvas');
     kanvas.width = v.videoWidth;
     kanvas.height = v.videoHeight;
-    kanvas.getContext('2d')?.drawImage(v, 0, 0);
+    const ctx = kanvas.getContext('2d');
+    if (!ctx) {
+      setPesan('Gagal membuat tangkapan layar.');
+      return;
+    }
     try {
+      ctx.drawImage(v, 0, 0);
       kanvas.toBlob((blob) => {
-        if (!blob) return;
+        if (!blob) {
+          setPesan('Gagal membuat tangkapan layar.');
+          return;
+        }
+        const tautanUrl = URL.createObjectURL(blob);
         const tautan = document.createElement('a');
-        tautan.href = URL.createObjectURL(blob);
+        tautan.href = tautanUrl;
         tautan.download = `${kamera.kode}_${osdWita(new Date()).replace(/[: ]/g, '-')}.png`;
+        document.body.appendChild(tautan);
         tautan.click();
-        setTimeout(() => URL.revokeObjectURL(tautan.href), 1000);
+        tautan.remove();
+        // Beri waktu browser memulai unduhan sebelum alamat blob dilepas.
+        setTimeout(() => URL.revokeObjectURL(tautanUrl), 60_000);
         setPesan('Tangkapan layar tersimpan.');
       }, 'image/png');
     } catch {
@@ -255,12 +554,27 @@ export function LayarKamera({ kamera, status, sekarang, muatKe, sub, besar = fal
 
   const layarPenuh = (event: MouseEvent) => {
     henti(event);
-    const el = layar.current;
+    const el = layar.current as ElemenLayarPenuh | null;
     if (!el) return;
-    if (document.fullscreenElement) void document.exitFullscreen();
-    else if (el.requestFullscreen) void el.requestFullscreen();
-    // Safari iPhone tidak mendukung layar penuh untuk elemen biasa, hanya untuk video.
-    else (video.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null)?.webkitEnterFullscreen?.();
+    const doc = document as DokumenLayarPenuh;
+    const tanganiGagal = () => setPesan('Layar penuh tidak tersedia di peramban ini.');
+    try {
+      if (elemenLayarPenuh()) {
+        if (doc.exitFullscreen) void Promise.resolve(doc.exitFullscreen()).catch(tanganiGagal);
+        else if (doc.webkitExitFullscreen) void Promise.resolve(doc.webkitExitFullscreen()).catch(tanganiGagal);
+      } else if (el.requestFullscreen) {
+        void Promise.resolve(el.requestFullscreen()).catch(tanganiGagal);
+      } else if (el.webkitRequestFullscreen) {
+        void Promise.resolve(el.webkitRequestFullscreen()).catch(tanganiGagal);
+      } else {
+        // Safari iPhone tidak mendukung layar penuh untuk elemen biasa, hanya untuk video.
+        const vid = video.current as VideoLayarPenuh | null;
+        if (vid?.webkitEnterFullscreen) vid.webkitEnterFullscreen();
+        else tanganiGagal();
+      }
+    } catch {
+      tanganiGagal();
+    }
   };
 
   const cobaLagi = (event: MouseEvent) => {
@@ -268,11 +582,16 @@ export function LayarKamera({ kamera, status, sekarang, muatKe, sub, besar = fal
     setPercobaan((p) => p + 1);
   };
 
+  const periksaUlang = (event: MouseEvent) => {
+    henti(event);
+    onPeriksaUlang?.();
+  };
+
   return (
     <div
       ref={layar}
       className={`layar layar--${fase}${besar ? ' layar--besar' : ''}${onBuka ? ' layar--bisa-buka' : ''}`}
-      onClick={onBuka}
+      onClick={klikLayar}
       title={onBuka ? `Buka detail ${kamera.nama}` : undefined}
     >
       {adaVideo && (
@@ -280,18 +599,62 @@ export function LayarKamera({ kamera, status, sekarang, muatKe, sub, besar = fal
           key={kunci}
           ref={video}
           className="layar__video"
-          src={url ?? undefined}
           muted
           autoPlay
           playsInline
-          crossOrigin="anonymous"
-          onLoadStart={() => setFaseVideo('memuat')}
-          onPlaying={() => setFaseVideo('live')}
-          onWaiting={() => setFaseVideo('buffering')}
-          onStalled={() => setFaseVideo('buffering')}
-          onError={() => setFaseVideo('galat')}
-          onPause={() => setJeda(true)}
-          onPlay={() => setJeda(false)}
+          onPlaying={() => {
+            setFaseVideo(perluKeLiveRef.current ? 'buffering' : 'live');
+            setAutoplayDiblokir(false);
+            setJeda(false);
+            setBeku(null);
+          }}
+          onWaiting={() => {
+            if (!video.current?.paused) setFaseVideo('buffering');
+          }}
+          onStalled={() => {
+            const v = video.current;
+            if (v && !v.paused && v.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) {
+              setFaseVideo('buffering');
+            }
+          }}
+          onTimeUpdate={() => {
+            const v = video.current;
+            if (v && !v.paused && !perluKeLiveRef.current && v.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
+              setFaseVideo((f) => (f === 'buffering' || f === 'memuat' ? 'live' : f));
+            }
+          }}
+          onCanPlay={() => {
+            const v = video.current;
+            if (!v) return;
+            if (!v.paused) {
+              if (!perluKeLiveRef.current) setFaseVideo((f) => (f === 'buffering' || f === 'memuat' ? 'live' : f));
+            } else if (!jedaRef.current && !ditundaRef.current && faseVideo === 'memuat') {
+              // Safari iOS Low Power Mode bisa berhenti di canplay tanpa memicu playing.
+              void Promise.resolve(v.play()).catch((err: unknown) => {
+                if (namaGalat(err) === 'NotAllowedError') {
+                  hlsRef.current?.stopLoad();
+                  setAutoplayDiblokir(true);
+                  setJeda(true);
+                  setBeku((lama) => lama ?? new Date());
+                  setFaseVideo('live');
+                }
+              });
+            }
+          }}
+          onError={() => {
+            if (aktifPutarVideo && !hlsRef.current) setFaseVideo('galat');
+          }}
+          onPause={() => {
+            if (!ditundaRef.current) {
+              setJeda(true);
+              setBeku((lama) => lama ?? new Date());
+            }
+          }}
+          onPlay={() => {
+            setJeda(false);
+            setBeku(null);
+            setAutoplayDiblokir(false);
+          }}
         />
       )}
 
@@ -310,20 +673,39 @@ export function LayarKamera({ kamera, status, sekarang, muatKe, sub, besar = fal
       )}
 
       {fase === 'offline' && (
-        <div className="layar__keadaan layar__keadaan--offline" role="status">
+        <div className="layar__keadaan layar__keadaan--offline">
           <span className="layar__ikon-mati">
             <IkonCctv nama="kamera-mati" ukuran={besar ? 32 : 24} />
           </span>
-          {tidakDidukung ? (
+          {serverMati ? (
             <>
-              <p className="layar__judul-keadaan">Peramban belum mendukung tayangan ini</p>
-              <p>Buka halaman ini dengan Chrome, Edge, atau Safari versi terbaru.</p>
+              <p className="layar__judul-keadaan" role="status">
+                Koneksi kamera sedang terputus
+              </p>
+              {status?.terakhir_aktif && jamMenitWita(status.terakhir_aktif) !== '–' && <p>Terakhir aktif: {jamMenitWita(status.terakhir_aktif)} WITA</p>}
+              <p>Status diperiksa otomatis setiap {INTERVAL_PEMBARUAN} detik.</p>
+              {onPeriksaUlang && (
+                <button type="button" className="btn btn--accent btn--small" onClick={periksaUlang}>
+                  <IkonCctv nama="muat-ulang" ukuran={14} />
+                  Periksa Sekarang
+                </button>
+              )}
+            </>
+          ) : tidakDidukung ? (
+            <>
+              <p className="layar__judul-keadaan" role="status">
+                Peramban belum mendukung tayangan ini
+              </p>
+              <p>Buka halaman ini dengan Chrome, Edge, Firefox, atau Safari versi terbaru.</p>
             </>
           ) : (
             <>
-              <p className="layar__judul-keadaan">Koneksi kamera sedang terputus</p>
-              {status?.terakhir_aktif && <p>Terakhir aktif: {jamMenitWita(new Date(status.terakhir_aktif))} WITA</p>}
-              <p className="layar__hitung">Menyambung ulang dalam {Math.max(hitung, 0)} detik…</p>
+              <p className="layar__judul-keadaan" role="status">
+                Tayangan kamera gagal dimuat
+              </p>
+              <p className="layar__hitung" aria-live="off">
+                Menyambung ulang dalam {Math.max(hitung, 0)} detik…
+              </p>
               <button type="button" className="btn btn--accent btn--small" onClick={cobaLagi}>
                 <IkonCctv nama="muat-ulang" ukuran={14} />
                 Coba Lagi
@@ -334,9 +716,15 @@ export function LayarKamera({ kamera, status, sekarang, muatKe, sub, besar = fal
       )}
 
       {tayang && jeda && (
-        <span className="layar__jeda" aria-hidden="true">
-          <IkonCctv nama="jeda" ukuran={besar ? 36 : 26} />
-        </span>
+        <button
+          type="button"
+          className={`layar__jeda${autoplayDiblokir ? ' layar__jeda--manual' : ''}`}
+          onClick={putarJeda}
+          aria-label={`Putar tayangan ${kamera.nama}`}
+        >
+          <IkonCctv nama="putar" ukuran={besar ? 36 : 26} />
+          {autoplayDiblokir && <span>Ketuk untuk memutar</span>}
+        </button>
       )}
 
       <div className="layar__atas">
@@ -388,6 +776,7 @@ interface DetailProps {
   log: LogStatus[];
   sekarang: Date;
   muatKe: number;
+  onPeriksaUlang: () => void;
   onTutup: () => void;
 }
 
@@ -400,7 +789,7 @@ function Bagian({ judul, children }: { judul: string; children: ReactNode }) {
   );
 }
 
-export function DetailKamera({ kamera, status, log, sekarang, muatKe, onTutup }: DetailProps) {
+export function DetailKamera({ kamera, status, log, sekarang, muatKe, onPeriksaUlang, onTutup }: DetailProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const riwayat = log.filter((l) => l.kode === kamera.kode).slice(0, 5);
 
@@ -412,15 +801,16 @@ export function DetailKamera({ kamera, status, log, sekarang, muatKe, onTutup }:
     }
   }, []);
 
+  // Hanya tutup saat klik benar-benar di luar kotak dialog (::backdrop), bukan pada scrollbar atau ruang kosong di dalam modal.
+  const klikLatar = (event: MouseEvent<HTMLDialogElement>) => {
+    if (event.target !== event.currentTarget || event.detail === 0) return;
+    const kotak = event.currentTarget.getBoundingClientRect();
+    const diLuar = event.clientX < kotak.left || event.clientX > kotak.right || event.clientY < kotak.top || event.clientY > kotak.bottom;
+    if (diLuar) dialog.current?.close();
+  };
+
   return (
-    <dialog
-      ref={dialog}
-      className="cctv-detail"
-      aria-labelledby="cctv-detail-judul"
-      onClose={onTutup}
-      // Klik di luar kotak (pada latar gelap) menutup dialog.
-      onClick={(event) => event.target === event.currentTarget && dialog.current?.close()}
-    >
+    <dialog ref={dialog} className="cctv-detail" aria-labelledby="cctv-detail-judul" onClose={onTutup} onClick={klikLatar}>
       <div className="cctv-detail__atas">
         <div className="cctv-detail__judul">
           <p className="overline">Titik pantau · {kamera.kode}</p>
@@ -436,7 +826,7 @@ export function DetailKamera({ kamera, status, log, sekarang, muatKe, onTutup }:
 
       <div className="cctv-detail__isi">
         <div className="cctv-detail__utama">
-          <LayarKamera kamera={kamera} status={status} sekarang={sekarang} muatKe={muatKe} sub={false} besar />
+          <LayarKamera kamera={kamera} status={status} sekarang={sekarang} muatKe={muatKe} sub={false} besar onPeriksaUlang={onPeriksaUlang} />
           <dl className="cctv-detail__teknis">
             <div>
               <dt>Kualitas</dt>
@@ -450,7 +840,7 @@ export function DetailKamera({ kamera, status, log, sekarang, muatKe, onTutup }:
             </div>
             <div>
               <dt>Dicek</dt>
-              <dd>{status ? `${jamWita(new Date(status.dicek))} WITA` : '–'}</dd>
+              <dd>{status && jamWita(status.dicek) !== '–' ? `${jamWita(status.dicek)} WITA` : '–'}</dd>
             </div>
           </dl>
         </div>
@@ -479,14 +869,17 @@ export function DetailKamera({ kamera, status, log, sekarang, muatKe, onTutup }:
               <p className="baris__meta">Belum ada catatan.</p>
             ) : (
               <ol className="riwayat-cctv">
-                {riwayat.map((r) => (
-                  <li key={r.id} className="riwayat-cctv__item">
-                    <span className={`riwayat-cctv__titik riwayat-cctv__titik--${STATUS_LOG[r.status].warna}`} aria-hidden="true" />
-                    <span className="riwayat-cctv__waktu">{jamWita(new Date(r.waktu))}</span>
-                    <span className={`status status--${STATUS_LOG[r.status].warna}`}>{STATUS_LOG[r.status].label}</span>
-                    <span className="riwayat-cctv__latensi">{r.latensi_ms != null ? `${r.latensi_ms} ms` : '–'}</span>
-                  </li>
-                ))}
+                {riwayat.map((r, indeks) => {
+                  const info = infoStatusLog(r.status);
+                  return (
+                    <li key={r.id ?? `${r.kode}-${indeks}`} className="riwayat-cctv__item">
+                      <span className={`riwayat-cctv__titik riwayat-cctv__titik--${info.warna}`} aria-hidden="true" />
+                      <span className="riwayat-cctv__waktu">{jamWita(r.waktu)}</span>
+                      <span className={`status status--${info.warna}`}>{info.label}</span>
+                      <span className="riwayat-cctv__latensi">{r.latensi_ms != null ? `${r.latensi_ms} ms` : '–'}</span>
+                    </li>
+                  );
+                })}
               </ol>
             )}
             <p className="baris__meta">Dicatat otomatis oleh server setiap pengecekan heartbeat.</p>
