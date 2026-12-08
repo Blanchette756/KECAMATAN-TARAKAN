@@ -28,6 +28,7 @@ const MENU: { label: string; href: string; sub?: { label: string; href: string }
     ],
   },
   { label: 'Pelayanan', href: '/pelayanan' },
+  { label: 'CCTV', href: '/cctv' },
   { label: 'Data Monografi', href: '/data-monografi' },
   { label: 'Kontak', href: '/kontak' },
 ];
